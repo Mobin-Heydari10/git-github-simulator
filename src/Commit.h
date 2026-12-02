@@ -19,6 +19,7 @@ private:
     string author;
     string timestamp;
     int parentId;
+    int secondParentId;
     vector<StagedFile> snapshot;
 
 public:
@@ -31,11 +32,18 @@ public:
            int parentCommitId,
            vector<StagedFile> files);
 
+    Commit(int commitId, string commitMessage,
+           string commitAuthor, string commitTime,
+           int parentCommitId,
+           int secondParentCommitId,
+           vector<StagedFile> files);
+
     int getId();
     string getMessage();
     string getAuthor();
     string getTimestamp();
     int getParentId();
+    int getSecondParentId();
     vector<StagedFile> getSnapshot();
 };
 

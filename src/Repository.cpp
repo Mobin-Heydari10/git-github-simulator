@@ -1,13 +1,166 @@
 #include "Repository.h"
 #include <ctime>
+#include <algorithm>
+#include <utility>
+
+static StagedFile* findFile(vector<StagedFile>& files, string name) {
+    for (int i = 0; i < files.size(); i++) {
+        if (files[i].fileName == name) {
+            return &files[i];
+        }
+    }
+
+    return nullptr;
+}
+
+static bool sameFile(StagedFile* a, StagedFile* b) {
+    if (a == nullptr && b == nullptr) {
+        return true;
+    }
+
+    if (a == nullptr || b == nullptr) {
+        return false;
+    }
+
+    return a->content == b->content;
+}
+
+static bool containsName(vector<string>& names, string name) {
+    for (int i = 0; i < names.size(); i++) {
+        if (names[i] == name) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool containsId(vector<int>& ids, int id) {
+    for (int i = 0; i < ids.size(); i++) {
+        if (ids[i] == id) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool startsWith(string text, string prefix) {
+    if (text.size() < prefix.size()) {
+        return false;
+    }
+
+    return text.substr(0, prefix.size()) == prefix;
+}
+
+static bool isValidBranchName(string name) {
+    if (name.empty()) {
+        return false;
+    }
+
+    bool onlyDigits = true;
+
+    for (int i = 0; i < name.length(); i++) {
+        char c = name[i];
+
+        bool isDigit = c >= '0' && c <= '9';
+
+        if (!((c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') ||
+              isDigit ||
+              c == '_' || c == '-' || c == '.')) {
+            return false;
+        }
+
+        if (isDigit == false) {
+            onlyDigits = false;
+        }
+    }
+
+    return onlyDigits == false;
+}
+
+static bool sameLine(bool hasA, string a, bool hasB, string b) {
+    if (hasA == false && hasB == false) {
+        return true;
+    }
+
+    if (hasA == false || hasB == false) {
+        return false;
+    }
+
+    return a == b;
+}
+
+static bool mergeLines(vector<string>& base, vector<string>& ours,
+                       vector<string>& theirs, vector<string>& result) {
+    int length = base.size();
+
+    if (ours.size() > length) {
+        length = ours.size();
+    }
+
+    if (theirs.size() > length) {
+        length = theirs.size();
+    }
+
+    bool clean = true;
+    result.clear();
+
+    for (int i = 0; i < length; i++) {
+        bool hasBase = i < base.size();
+        bool hasOurs = i < ours.size();
+        bool hasTheirs = i < theirs.size();
+
+        string baseLine = "";
+        string ourLine = "";
+        string theirLine = "";
+
+        if (hasBase) {
+            baseLine = base[i];
+        }
+
+        if (hasOurs) {
+            ourLine = ours[i];
+        }
+
+        if (hasTheirs) {
+            theirLine = theirs[i];
+        }
+
+        if (sameLine(hasOurs, ourLine, hasTheirs, theirLine)) {
+            if (hasOurs) {
+                result.push_back(ourLine);
+            }
+        }
+        else if (sameLine(hasOurs, ourLine, hasBase, baseLine)) {
+            if (hasTheirs) {
+                result.push_back(theirLine);
+            }
+        }
+        else if (sameLine(hasTheirs, theirLine, hasBase, baseLine)) {
+            if (hasOurs) {
+                result.push_back(ourLine);
+            }
+        }
+        else {
+            clean = false;
+        }
+    }
+
+    return clean;
+}
 
 Repository::Repository() {
     initialized = false;
     userName = "";
     userEmail = "";
+    repoRoot = "";
 
-    nextCommitId=1;
-    headCommitId=0;
+    nextCommitId = 1;
+    headCommitId = 0;
+
+    detachedHead = false;
 }
 
 void Repository::config(string key, string value) {
@@ -32,67 +185,218 @@ string Repository::getUserName() {
 string Repository::getUserEmail() {
     return userEmail;
 }
-void Repository::init() {
+
+void Repository::init(FileSystem& fileSystem) {
 
     if (initialized == true) {
         throw runtime_error("Repository already initialized!");
     }
 
     initialized = true;
+    repoRoot = fileSystem.getCurrentPath();
 
     stagingArea.clear();
     commits.clear();
 
-    nextCommitId=1;
-    headCommitId=0;
+    nextCommitId = 1;
+    headCommitId = 0;
 
     branches.clear();
 
     currentBranchName = "main";
 
     branches.push_back(Branch("main", 0));
+    detachedHead = false;
 
     cout << "Initialized empty Git repository." << endl;
 }
-void Repository::add(string fileName, vector<string> content) {
 
-    if (initialized == false) {
-        throw runtime_error("Repository is not initialized!");
+bool Repository::isInsideRepo(string absolutePath) {
+    if (absolutePath == repoRoot) {
+        return true;
     }
 
-    if (fileName.empty()) {
-        throw runtime_error("File name cannot be empty!");
+    string prefix = repoRoot;
+
+    if (prefix != "/") {
+        prefix += "/";
     }
 
+    return startsWith(absolutePath, prefix);
+}
+
+string Repository::toRepoPath(string absolutePath) {
+    string prefix = repoRoot;
+
+    if (prefix != "/") {
+        prefix += "/";
+    }
+
+    if (absolutePath.size() > prefix.size() && startsWith(absolutePath, prefix)) {
+        return absolutePath.substr(prefix.size());
+    }
+
+    return "";
+}
+
+string Repository::toAbsPath(string repoPath) {
+    if (repoRoot == "/") {
+        return "/" + repoPath;
+    }
+
+    return repoRoot + "/" + repoPath;
+}
+
+string Repository::makeRepoPath(FileSystem& fileSystem, string name) {
+    string repoPath = toRepoPath(fileSystem.getAbsolutePath(name));
+
+    if (repoPath == "") {
+        throw runtime_error("File is outside the repository!");
+    }
+
+    return repoPath;
+}
+
+vector<string> Repository::getWorkspaceFiles(FileSystem& fileSystem) {
+    vector<string> all = fileSystem.getAllFilePaths();
+    vector<string> result;
+
+    for (int i = 0; i < all.size(); i++) {
+        string repoPath = toRepoPath(all[i]);
+
+        if (repoPath != "") {
+            result.push_back(repoPath);
+        }
+    }
+
+    return result;
+}
+
+void Repository::stageFile(string repoPath, vector<string> content) {
     for (int i = 0; i < stagingArea.size(); i++) {
-
-        if (stagingArea[i].fileName == fileName) {
-
+        if (stagingArea[i].fileName == repoPath) {
             stagingArea[i].content = content;
-
-            cout << "File updated in staging area." << endl;
-
             return;
         }
     }
 
     StagedFile file;
 
-    file.fileName = fileName;
+    file.fileName = repoPath;
     file.content = content;
 
     stagingArea.push_back(file);
+}
 
-    cout << "File added to staging area." << endl;
+void Repository::add(string name, FileSystem& fileSystem) {
+
+    if (initialized == false) {
+        throw runtime_error("Repository is not initialized!");
+    }
+
+    if (name.empty()) {
+        throw runtime_error("File name cannot be empty!");
+    }
+
+    if (name == ".") {
+        string currentDir = fileSystem.getCurrentPath();
+
+        if (isInsideRepo(currentDir) == false) {
+            throw runtime_error("Current directory is outside the repository!");
+        }
+
+        string prefix = toRepoPath(currentDir);
+
+        if (prefix != "") {
+            prefix += "/";
+        }
+
+        vector<string> workspace = getWorkspaceFiles(fileSystem);
+
+        for (int i = 0; i < workspace.size(); i++) {
+            if (startsWith(workspace[i], prefix)) {
+                stageFile(workspace[i],
+                          fileSystem.getFileContent(toAbsPath(workspace[i])));
+            }
+        }
+
+        for (int i = stagingArea.size() - 1; i >= 0; i--) {
+            if (startsWith(stagingArea[i].fileName, prefix) &&
+                fileSystem.fileExists(toAbsPath(stagingArea[i].fileName)) == false) {
+
+                stagingArea.erase(stagingArea.begin() + i);
+            }
+        }
+
+        cout << "Files added to staging area." << endl;
+        return;
+    }
+
+    string repoPath = makeRepoPath(fileSystem, name);
+    string absolutePath = toAbsPath(repoPath);
+
+    bool alreadyStaged = findFile(stagingArea, repoPath) != nullptr;
+
+    if (fileSystem.fileExists(absolutePath)) {
+        stageFile(repoPath, fileSystem.getFileContent(absolutePath));
+
+        if (alreadyStaged) {
+            cout << "File updated in staging area." << endl;
+        }
+        else {
+            cout << "File added to staging area." << endl;
+        }
+
+        return;
+    }
+
+    if (alreadyStaged == false) {
+        throw runtime_error("File not found!");
+    }
+
+    for (int i = 0; i < stagingArea.size(); i++) {
+        if (stagingArea[i].fileName == repoPath) {
+            stagingArea.erase(stagingArea.begin() + i);
+            break;
+        }
+    }
+
+    cout << "File deletion added to staging area." << endl;
 }
 
 vector<StagedFile> Repository::getStagingArea() {
     return stagingArea;
 }
 
-void Repository::commit(string message) {
+string Repository::currentTimeString() {
+    time_t currentTime = time(0);
+
+    tm* localTime = localtime(&currentTime);
+
+    char timeBuffer[100];
+
+    strftime(timeBuffer, sizeof(timeBuffer),
+             "%Y-%m-%d %H:%M:%S", localTime);
+
+    return string(timeBuffer);
+}
+
+void Repository::setCurrentBranchCommit(int commitId) {
+    for (int i = 0; i < branches.size(); i++) {
+        if (branches[i].getName() == currentBranchName) {
+            branches[i].setCommitId(commitId);
+            break;
+        }
+    }
+}
+
+void Repository::commit(string message, FileSystem& fileSystem) {
     if (initialized == false) {
         throw runtime_error("Repository is not initialized!");
+    }
+
+    if (detachedHead == true) {
+        throw runtime_error("Cannot commit in detached HEAD state!");
     }
 
     if (userName.empty() || userEmail.empty()) {
@@ -103,53 +407,13 @@ void Repository::commit(string message) {
         throw runtime_error("Commit message cannot be empty!");
     }
 
-    if (stagingArea.empty()) {
-        throw runtime_error("Nothing to commit!");
+    if (hasStagedChanges() == false) {
+        if (hasModifiedChanges(fileSystem) || hasUntrackedFiles(fileSystem)) {
+            throw runtime_error("no changes added to commit");
+        }
+
+        throw runtime_error("nothing to commit, working tree clean");
     }
-
-    if (commits.size() > 0) {
-        vector<StagedFile> lastSnapshot =
-            commits[commits.size() - 1].getSnapshot();
-
-        bool same = true;
-
-        if (stagingArea.size() != lastSnapshot.size()) {
-            same = false;
-        }
-
-        if (same == true) {
-            for (int i = 0; i < stagingArea.size(); i++) {
-                if (stagingArea[i].fileName !=
-                    lastSnapshot[i].fileName) {
-
-                    same = false;
-                    break;
-                }
-
-                if (stagingArea[i].content !=
-                    lastSnapshot[i].content) {
-
-                    same = false;
-                    break;
-                }
-            }
-        }
-
-        if (same == true) {
-            throw runtime_error("Nothing to commit!");
-        }
-    }
-
-    time_t currentTime = time(0);
-
-    tm* localTime = localtime(&currentTime);
-
-    char timeBuffer[100];
-
-    strftime(timeBuffer, sizeof(timeBuffer),
-             "%Y-%m-%d %H:%M:%S", localTime);
-
-    string commitTime = timeBuffer;
 
     int parentId = headCommitId;
 
@@ -157,7 +421,7 @@ void Repository::commit(string message) {
         nextCommitId,
         message,
         userName + " <" + userEmail + ">",
-        commitTime,
+        currentTimeString(),
         parentId,
         stagingArea
     );
@@ -166,18 +430,12 @@ void Repository::commit(string message) {
 
     headCommitId = nextCommitId;
 
-    for (int i = 0; i < branches.size(); i++) {
-        if (branches[i].getName() == currentBranchName) {
-            branches[i].setCommitId(headCommitId);
-        }
-    }
+    setCurrentBranchCommit(headCommitId);
 
     nextCommitId++;
 
-    cout << "[" << headCommitId << "] "
+    cout << "[" << currentBranchName << " " << headCommitId << "] "
          << message << endl;
-
-    cout << "Commit created successfully." << endl;
 }
 
 vector<Commit> Repository::getCommits() {
@@ -188,123 +446,175 @@ int Repository::getHeadCommitId() {
     return headCommitId;
 }
 
-void Repository::reset(string fileName) {
+void Repository::reset(string name, FileSystem& fileSystem) {
 
     if (initialized == false) {
         throw runtime_error("Repository is not initialized!");
     }
 
-    if (fileName.empty()) {
+    if (name.empty()) {
         throw runtime_error("File name cannot be empty!");
     }
 
+    string repoPath = makeRepoPath(fileSystem, name);
+
+    vector<StagedFile> headSnapshot;
+
+    if (headCommitId != 0) {
+        headSnapshot = getCommitSnapshot(headCommitId);
+    }
+
+    StagedFile* headFile = findFile(headSnapshot, repoPath);
+
+    if (headFile != nullptr) {
+        stageFile(repoPath, headFile->content);
+
+        cout << "File removed from staging area." << endl;
+        return;
+    }
+
     for (int i = 0; i < stagingArea.size(); i++) {
-
-        if (stagingArea[i].fileName == fileName) {
-
+        if (stagingArea[i].fileName == repoPath) {
             stagingArea.erase(stagingArea.begin() + i);
 
             cout << "File removed from staging area." << endl;
-
             return;
         }
     }
 
     throw runtime_error("File not found in staging area!");
 }
-void Repository::status() {
+
+void Repository::status(FileSystem& fileSystem) {
     if (initialized == false) {
         throw runtime_error("Repository is not initialized!");
     }
 
-    cout << "Repository status" << endl;
-    cout << "-----------------" << endl;
-
-    if (commits.empty()) {
-        cout << "No commits yet." << endl;
+    if (detachedHead == true) {
+        cout << "HEAD detached at " << headCommitId << endl;
     }
     else {
-        cout << "Current branch: " << currentBranchName << endl;
-        cout << "HEAD commit: " << headCommitId << endl;
+        cout << "On branch " << currentBranchName << endl;
     }
 
-    cout << endl;
-    cout << "Staged files:" << endl;
+    vector<StagedFile> headSnapshot;
 
-    if (stagingArea.empty()) {
-        cout << "No staged files." << endl;
+    if (headCommitId != 0) {
+        headSnapshot = getCommitSnapshot(headCommitId);
+    }
+
+    vector<pair<string, string> > staged;
+
+    for (int i = 0; i < stagingArea.size(); i++) {
+        StagedFile* oldFile = findFile(headSnapshot, stagingArea[i].fileName);
+
+        if (oldFile == nullptr) {
+            staged.push_back(make_pair(stagingArea[i].fileName, string("new file")));
+        }
+        else if (oldFile->content != stagingArea[i].content) {
+            staged.push_back(make_pair(stagingArea[i].fileName, string("modified")));
+        }
+    }
+
+    for (int i = 0; i < headSnapshot.size(); i++) {
+        if (findFile(stagingArea, headSnapshot[i].fileName) == nullptr) {
+            staged.push_back(make_pair(headSnapshot[i].fileName, string("deleted")));
+        }
+    }
+
+    vector<pair<string, string> > notStaged;
+
+    for (int i = 0; i < stagingArea.size(); i++) {
+        string absolutePath = toAbsPath(stagingArea[i].fileName);
+
+        if (fileSystem.fileExists(absolutePath) == false) {
+            notStaged.push_back(make_pair(stagingArea[i].fileName, string("deleted")));
+        }
+        else if (fileSystem.getFileContent(absolutePath) != stagingArea[i].content) {
+            notStaged.push_back(make_pair(stagingArea[i].fileName, string("modified")));
+        }
+    }
+
+    vector<string> untracked;
+    vector<string> workspaceNames = getWorkspaceFiles(fileSystem);
+
+    for (int i = 0; i < workspaceNames.size(); i++) {
+        if (findFile(stagingArea, workspaceNames[i]) == nullptr) {
+            untracked.push_back(workspaceNames[i]);
+        }
+    }
+
+    sort(staged.begin(), staged.end());
+    sort(notStaged.begin(), notStaged.end());
+    sort(untracked.begin(), untracked.end());
+
+    if (staged.empty() && notStaged.empty() && untracked.empty()) {
+        cout << "nothing to commit, working tree clean" << endl;
         return;
     }
 
-    if (commits.empty()) {
-        for (int i = 0; i < stagingArea.size(); i++) {
-            cout << "New file: "
-                 << stagingArea[i].fileName << endl;
+    if (staged.empty() == false) {
+        cout << endl;
+        cout << "Staged changes:" << endl;
+
+        for (int i = 0; i < staged.size(); i++) {
+            cout << "    " << staged[i].second << ": "
+                 << staged[i].first << endl;
         }
     }
-    else {
-        vector<StagedFile> lastSnapshot =
-            commits[commits.size() - 1].getSnapshot();
 
-        for (int i = 0; i < stagingArea.size(); i++) {
-            bool found = false;
+    if (notStaged.empty() == false) {
+        cout << endl;
+        cout << "Modified (not staged):" << endl;
 
-            for (int j = 0; j < lastSnapshot.size(); j++) {
-                if (stagingArea[i].fileName ==
-                    lastSnapshot[j].fileName) {
+        for (int i = 0; i < notStaged.size(); i++) {
+            cout << "    " << notStaged[i].second << ": "
+                 << notStaged[i].first << endl;
+        }
+    }
 
-                    found = true;
+    if (untracked.empty() == false) {
+        cout << endl;
+        cout << "Untracked files:" << endl;
 
-                    if (stagingArea[i].content !=
-                        lastSnapshot[j].content) {
-
-                        cout << "Modified: "
-                             << stagingArea[i].fileName << endl;
-                    }
-
-                    break;
-                }
-            }
-
-            if (found == false) {
-                cout << "New file: "
-                     << stagingArea[i].fileName << endl;
-            }
+        for (int i = 0; i < untracked.size(); i++) {
+            cout << "    " << untracked[i] << endl;
         }
     }
 }
+
 void Repository::log() {
     if (initialized == false) {
         throw runtime_error("Repository is not initialized!");
     }
 
-    if (commits.empty()) {
-        cout << "No commits yet." << endl;
-        return;
+    if (headCommitId == 0) {
+        throw runtime_error("No commits yet!");
     }
 
-    cout << "Commit history" << endl;
-    cout << "--------------" << endl;
+    vector<int> ids = getAncestors(headCommitId);
+    sort(ids.begin(), ids.end());
 
-    for (int i = commits.size() - 1; i >= 0; i--) {
-        cout << endl;
+    bool first = true;
 
-        cout << "Commit ID: "
-             << commits[i].getId() << endl;
+    for (int k = ids.size() - 1; k >= 0; k--) {
+        for (int i = 0; i < commits.size(); i++) {
+            if (commits[i].getId() == ids[k]) {
+                if (first == false) {
+                    cout << endl;
+                }
 
-        cout << "Message: "
-             << commits[i].getMessage() << endl;
+                first = false;
 
-        cout << "Author: "
-             << commits[i].getAuthor() << endl;
+                cout << "commit " << commits[i].getId() << endl;
+                cout << "Author: " << commits[i].getAuthor() << endl;
+                cout << "Date: " << commits[i].getTimestamp() << endl;
+                cout << endl;
+                cout << "    " << commits[i].getMessage() << endl;
 
-        cout << "Date: "
-             << commits[i].getTimestamp() << endl;
-
-        cout << "Parent ID: "
-             << commits[i].getParentId() << endl;
-
-        cout << "-----------------" << endl;
+                break;
+            }
+        }
     }
 }
 
@@ -313,40 +623,544 @@ void Repository::branch(string name) {
         throw runtime_error("Repository is not initialized!");
     }
 
-    // اگر اسم شاخه وارد نشده باشد
     if (name == "") {
-        cout << "Branches:" << endl;
+        vector<string> names;
 
         for (int i = 0; i < branches.size(); i++) {
-            if (branches[i].getName() == currentBranchName) {
+            names.push_back(branches[i].getName());
+        }
+
+        sort(names.begin(), names.end());
+
+        for (int i = 0; i < names.size(); i++) {
+            if (detachedHead == false && names[i] == currentBranchName) {
                 cout << "* ";
             }
             else {
                 cout << "  ";
             }
 
-            cout << branches[i].getName()
-                 << " (commit "
-                 << branches[i].getCommitId()
-                 << ")" << endl;
+            cout << names[i] << endl;
         }
 
         return;
     }
 
-    // بررسی تکراری نبودن نام شاخه
+    if (commits.empty()) {
+        throw runtime_error("No commits yet!");
+    }
+
+    if (isValidBranchName(name) == false) {
+        throw runtime_error("Invalid branch name!");
+    }
+
     for (int i = 0; i < branches.size(); i++) {
         if (branches[i].getName() == name) {
             throw runtime_error("Branch already exists!");
         }
     }
 
-    // ایجاد شاخه جدید
     branches.push_back(Branch(name, headCommitId));
 
     cout << "Branch " << name << " created." << endl;
 }
 
+void Repository::deleteBranch(string name) {
+    if (initialized == false) {
+        throw runtime_error("Repository is not initialized!");
+    }
+
+    if (name.empty()) {
+        throw runtime_error("Branch name cannot be empty!");
+    }
+
+    for (int i = 0; i < branches.size(); i++) {
+        if (branches[i].getName() == name) {
+            if (detachedHead == false && name == currentBranchName) {
+                throw runtime_error("Cannot delete the current branch!");
+            }
+
+            branches.erase(branches.begin() + i);
+
+            cout << "Deleted branch " << name << "." << endl;
+            return;
+        }
+    }
+
+    throw runtime_error("Branch does not exist!");
+}
+
 vector<Branch> Repository::getBranches() {
     return branches;
+}
+
+vector<StagedFile> Repository::getCommitSnapshot(int commitId) {
+    for (int i = 0; i < commits.size(); i++) {
+        if (commits[i].getId() == commitId) {
+            return commits[i].getSnapshot();
+        }
+    }
+
+    throw runtime_error("Commit does not exist!");
+}
+
+bool Repository::hasStagedChanges() {
+    vector<StagedFile> lastSnapshot;
+
+    if (headCommitId != 0) {
+        lastSnapshot = getCommitSnapshot(headCommitId);
+    }
+
+    if (stagingArea.size() != lastSnapshot.size()) {
+        return true;
+    }
+
+    for (int i = 0; i < stagingArea.size(); i++) {
+        bool found = false;
+
+        for (int j = 0; j < lastSnapshot.size(); j++) {
+            if (stagingArea[i].fileName == lastSnapshot[j].fileName) {
+                found = true;
+
+                if (stagingArea[i].content != lastSnapshot[j].content) {
+                    return true;
+                }
+
+                break;
+            }
+        }
+
+        if (found == false) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool Repository::hasModifiedChanges(FileSystem& fileSystem) {
+    for (int i = 0; i < stagingArea.size(); i++) {
+        string absolutePath = toAbsPath(stagingArea[i].fileName);
+
+        if (fileSystem.fileExists(absolutePath) == false) {
+            return true;
+        }
+
+        if (fileSystem.getFileContent(absolutePath) != stagingArea[i].content) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool Repository::hasUntrackedFiles(FileSystem& fileSystem) {
+    vector<string> workspaceNames = getWorkspaceFiles(fileSystem);
+
+    for (int i = 0; i < workspaceNames.size(); i++) {
+        if (findFile(stagingArea, workspaceNames[i]) == nullptr) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool Repository::hasUntrackedConflict(FileSystem& fileSystem, vector<StagedFile> targetSnapshot) {
+    vector<string> workspaceNames = getWorkspaceFiles(fileSystem);
+
+    for (int i = 0; i < workspaceNames.size(); i++) {
+        if (findFile(stagingArea, workspaceNames[i]) == nullptr &&
+            findFile(targetSnapshot, workspaceNames[i]) != nullptr) {
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void Repository::restoreSnapshot(FileSystem& fileSystem, vector<StagedFile> targetSnapshot) {
+    for (int i = 0; i < stagingArea.size(); i++) {
+        if (findFile(targetSnapshot, stagingArea[i].fileName) == nullptr) {
+            fileSystem.removeFile(toAbsPath(stagingArea[i].fileName));
+        }
+    }
+
+    for (int i = 0; i < targetSnapshot.size(); i++) {
+        fileSystem.setFileContent(
+            toAbsPath(targetSnapshot[i].fileName),
+            targetSnapshot[i].content
+        );
+    }
+
+    stagingArea = targetSnapshot;
+}
+
+void Repository::checkout(string branchName, FileSystem& fileSystem) {
+    if (initialized == false) {
+        throw runtime_error("Repository is not initialized!");
+    }
+
+    if (branchName == "") {
+        throw runtime_error("Branch name cannot be empty!");
+    }
+
+    if (detachedHead == false && branchName == currentBranchName) {
+        cout << "Already on '" << branchName << "'" << endl;
+        return;
+    }
+
+    int targetCommitId = -1;
+    bool found = false;
+
+    for (int i = 0; i < branches.size(); i++) {
+        if (branches[i].getName() == branchName) {
+            targetCommitId = branches[i].getCommitId();
+            found = true;
+            break;
+        }
+    }
+
+    if (found == false) {
+        throw runtime_error("Branch does not exist!");
+    }
+
+    if (hasStagedChanges()) {
+        throw runtime_error("You have staged changes!");
+    }
+
+    if (hasModifiedChanges(fileSystem)) {
+        throw runtime_error("You have modified files!");
+    }
+
+    vector<StagedFile> targetSnapshot;
+
+    if (targetCommitId != 0) {
+        targetSnapshot = getCommitSnapshot(targetCommitId);
+    }
+
+    if (hasUntrackedConflict(fileSystem, targetSnapshot)) {
+        throw runtime_error("Untracked files would be overwritten!");
+    }
+
+    restoreSnapshot(fileSystem, targetSnapshot);
+
+    headCommitId = targetCommitId;
+    currentBranchName = branchName;
+    detachedHead = false;
+
+    cout << "Switched to branch " << branchName << endl;
+}
+
+void Repository::checkout(int commitId, FileSystem& fileSystem) {
+    if (initialized == false) {
+        throw runtime_error("Repository is not initialized!");
+    }
+
+    if (commitId <= 0) {
+        throw runtime_error("Invalid commit ID!");
+    }
+
+    bool found = false;
+
+    for (int i = 0; i < commits.size(); i++) {
+        if (commits[i].getId() == commitId) {
+            found = true;
+            break;
+        }
+    }
+
+    if (found == false) {
+        throw runtime_error("Commit does not exist!");
+    }
+
+    if (hasStagedChanges()) {
+        throw runtime_error("You have staged changes!");
+    }
+
+    if (hasModifiedChanges(fileSystem)) {
+        throw runtime_error("You have modified files!");
+    }
+
+    vector<StagedFile> targetSnapshot = getCommitSnapshot(commitId);
+
+    if (hasUntrackedConflict(fileSystem, targetSnapshot)) {
+        throw runtime_error("Untracked files would be overwritten!");
+    }
+
+    restoreSnapshot(fileSystem, targetSnapshot);
+
+    headCommitId = commitId;
+    detachedHead = true;
+
+    cout << "HEAD is now at commit " << commitId << endl;
+}
+
+void Repository::diff(string name, FileSystem& fileSystem) {
+    if (initialized == false) {
+        throw runtime_error("Repository is not initialized!");
+    }
+
+    if (name.empty()) {
+        throw runtime_error("File name cannot be empty!");
+    }
+
+    string repoPath = makeRepoPath(fileSystem, name);
+
+    vector<string> newLines = fileSystem.getFileContent(toAbsPath(repoPath));
+
+    StagedFile* stagedFile = findFile(stagingArea, repoPath);
+
+    if (stagedFile == nullptr) {
+        throw runtime_error("File is not staged!");
+    }
+
+    vector<string> oldLines = stagedFile->content;
+
+    int n = oldLines.size();
+    int m = newLines.size();
+    int length = n;
+
+    if (m > length) {
+        length = m;
+    }
+
+    for (int i = 0; i < length; i++) {
+        if (i < n && i < m) {
+            if (oldLines[i] != newLines[i]) {
+                cout << "Line " << i + 1 << ":" << endl;
+                cout << "- " << oldLines[i] << endl;
+                cout << "+ " << newLines[i] << endl;
+            }
+        }
+        else if (i < m) {
+            cout << "Line " << i + 1 << ":" << endl;
+            cout << "+ " << newLines[i] << endl;
+        }
+        else {
+            cout << "Line " << i + 1 << ":" << endl;
+            cout << "- " << oldLines[i] << endl;
+        }
+    }
+}
+
+vector<int> Repository::getAncestors(int commitId) {
+    vector<int> result;
+    vector<int> toVisit;
+
+    toVisit.push_back(commitId);
+
+    while (toVisit.empty() == false) {
+        int id = toVisit.back();
+        toVisit.pop_back();
+
+        if (id == 0 || containsId(result, id)) {
+            continue;
+        }
+
+        result.push_back(id);
+
+        for (int i = 0; i < commits.size(); i++) {
+            if (commits[i].getId() == id) {
+                toVisit.push_back(commits[i].getParentId());
+                toVisit.push_back(commits[i].getSecondParentId());
+                break;
+            }
+        }
+    }
+
+    return result;
+}
+
+void Repository::merge(string branchName, FileSystem& fileSystem) {
+    if (initialized == false) {
+        throw runtime_error("Repository is not initialized!");
+    }
+
+    if (branchName == "") {
+        throw runtime_error("Branch name cannot be empty!");
+    }
+
+    int targetId = -1;
+    bool found = false;
+
+    for (int i = 0; i < branches.size(); i++) {
+        if (branches[i].getName() == branchName) {
+            targetId = branches[i].getCommitId();
+            found = true;
+            break;
+        }
+    }
+
+    if (found == false) {
+        throw runtime_error("Branch does not exist!");
+    }
+
+    if (detachedHead == true) {
+        throw runtime_error("Cannot merge in detached HEAD state!");
+    }
+
+    if (hasStagedChanges() || hasModifiedChanges(fileSystem)) {
+        throw runtime_error("You have uncommitted changes!");
+    }
+
+    int currentId = headCommitId;
+
+    vector<int> currentAncestors = getAncestors(currentId);
+    vector<int> targetAncestors = getAncestors(targetId);
+
+    if (targetId == 0 || containsId(currentAncestors, targetId)) {
+        cout << "Already up to date" << endl;
+        return;
+    }
+
+    vector<StagedFile> targetSnapshot = getCommitSnapshot(targetId);
+
+    if (currentId == 0 || containsId(targetAncestors, currentId)) {
+        if (hasUntrackedConflict(fileSystem, targetSnapshot)) {
+            throw runtime_error("Untracked files would be overwritten!");
+        }
+
+        restoreSnapshot(fileSystem, targetSnapshot);
+
+        headCommitId = targetId;
+        setCurrentBranchCommit(targetId);
+
+        cout << "Fast-forward" << endl;
+        return;
+    }
+
+    if (userName.empty() || userEmail.empty()) {
+        throw runtime_error("User information is not configured!");
+    }
+
+    int baseId = 0;
+
+    for (int i = 0; i < currentAncestors.size(); i++) {
+        if (containsId(targetAncestors, currentAncestors[i]) &&
+            currentAncestors[i] > baseId) {
+
+            baseId = currentAncestors[i];
+        }
+    }
+
+    vector<StagedFile> baseSnapshot;
+
+    if (baseId != 0) {
+        baseSnapshot = getCommitSnapshot(baseId);
+    }
+
+    vector<StagedFile> ourSnapshot = stagingArea;
+
+    vector<string> names;
+
+    for (int i = 0; i < ourSnapshot.size(); i++) {
+        if (containsName(names, ourSnapshot[i].fileName) == false) {
+            names.push_back(ourSnapshot[i].fileName);
+        }
+    }
+
+    for (int i = 0; i < targetSnapshot.size(); i++) {
+        if (containsName(names, targetSnapshot[i].fileName) == false) {
+            names.push_back(targetSnapshot[i].fileName);
+        }
+    }
+
+    for (int i = 0; i < baseSnapshot.size(); i++) {
+        if (containsName(names, baseSnapshot[i].fileName) == false) {
+            names.push_back(baseSnapshot[i].fileName);
+        }
+    }
+
+    sort(names.begin(), names.end());
+
+    vector<StagedFile> mergedSnapshot;
+    vector<string> conflictMessages;
+
+    for (int i = 0; i < names.size(); i++) {
+        StagedFile* ours = findFile(ourSnapshot, names[i]);
+        StagedFile* theirs = findFile(targetSnapshot, names[i]);
+        StagedFile* base = findFile(baseSnapshot, names[i]);
+
+        if (sameFile(ours, theirs)) {
+            if (ours != nullptr) {
+                mergedSnapshot.push_back(*ours);
+            }
+            continue;
+        }
+
+        if (sameFile(ours, base)) {
+            if (theirs != nullptr) {
+                mergedSnapshot.push_back(*theirs);
+            }
+            continue;
+        }
+
+        if (sameFile(theirs, base)) {
+            if (ours != nullptr) {
+                mergedSnapshot.push_back(*ours);
+            }
+            continue;
+        }
+
+        if (ours == nullptr || theirs == nullptr) {
+            conflictMessages.push_back("CONFLICT (modify/delete): " + names[i]);
+            continue;
+        }
+
+        vector<string> baseLines;
+
+        if (base != nullptr) {
+            baseLines = base->content;
+        }
+
+        vector<string> mergedLines;
+
+        if (mergeLines(baseLines, ours->content, theirs->content, mergedLines)) {
+            StagedFile mergedFile;
+            mergedFile.fileName = names[i];
+            mergedFile.content = mergedLines;
+            mergedSnapshot.push_back(mergedFile);
+        }
+        else {
+            conflictMessages.push_back("CONFLICT (content): Merge conflict in " + names[i]);
+        }
+    }
+
+    if (conflictMessages.empty() == false) {
+        for (int i = 0; i < conflictMessages.size(); i++) {
+            cout << conflictMessages[i] << endl;
+        }
+
+        throw runtime_error("Automatic merge failed; fix conflicts and then commit the result.");
+    }
+
+    if (hasUntrackedConflict(fileSystem, mergedSnapshot)) {
+        throw runtime_error("Untracked files would be overwritten!");
+    }
+
+    restoreSnapshot(fileSystem, mergedSnapshot);
+
+    string mergeMessage = "Merge branch '" + branchName + "' into " + currentBranchName;
+
+    Commit mergeCommit(
+        nextCommitId,
+        mergeMessage,
+        userName + " <" + userEmail + ">",
+        currentTimeString(),
+        currentId,
+        targetId,
+        mergedSnapshot
+    );
+
+    commits.push_back(mergeCommit);
+
+    headCommitId = nextCommitId;
+    setCurrentBranchCommit(headCommitId);
+
+    nextCommitId++;
+
+    cout << "[" << currentBranchName << " " << headCommitId << "] "
+         << mergeMessage << endl;
 }

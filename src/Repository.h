@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <stdexcept>
+#include "FileSystem.h"
 
 #include "Commit.h"
 #include "Branch.h"
@@ -15,6 +16,7 @@ private:
     bool initialized;
     string userName;
     string userEmail;
+    string repoRoot;
 
     vector<StagedFile> stagingArea;
     vector<Commit> commits;
@@ -25,6 +27,24 @@ private:
     vector<Branch> branches;
     string currentBranchName;
 
+    bool detachedHead;
+
+    vector<StagedFile> getCommitSnapshot(int commitId);
+    bool hasStagedChanges();
+    bool hasModifiedChanges(FileSystem& fileSystem);
+    bool hasUntrackedFiles(FileSystem& fileSystem);
+    bool hasUntrackedConflict(FileSystem& fileSystem, vector<StagedFile> targetSnapshot);
+    void restoreSnapshot(FileSystem& fileSystem, vector<StagedFile> targetSnapshot);
+    string currentTimeString();
+    void setCurrentBranchCommit(int commitId);
+    vector<int> getAncestors(int commitId);
+    bool isInsideRepo(string absolutePath);
+    string toRepoPath(string absolutePath);
+    string toAbsPath(string repoPath);
+    string makeRepoPath(FileSystem& fileSystem, string name);
+    vector<string> getWorkspaceFiles(FileSystem& fileSystem);
+    void stageFile(string repoPath, vector<string> content);
+
 public:
     Repository();
 
@@ -32,23 +52,29 @@ public:
     string getUserName();
     string getUserEmail();
 
-    void init();
+    void init(FileSystem& fileSystem);
 
-    void add(string fileName, vector<string> content);
-    void reset(string fileName);
+    void add(string name, FileSystem& fileSystem);
+    void reset(string name, FileSystem& fileSystem);
 
     vector<StagedFile> getStagingArea();
 
-    void commit(string message);
+    void commit(string message, FileSystem& fileSystem);
 
     vector<Commit> getCommits();
     int getHeadCommitId();
 
-    void status();
+    void status(FileSystem& fileSystem);
     void log();
 
     void branch(string name = "");
+    void deleteBranch(string name);
     vector<Branch> getBranches();
+    void checkout(string branchName, FileSystem& fileSystem);
+    void checkout(int commitId, FileSystem& fileSystem);
+
+    void diff(string name, FileSystem& fileSystem);
+    void merge(string branchName, FileSystem& fileSystem);
 };
 
 #endif
