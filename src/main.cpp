@@ -7,6 +7,189 @@
 
 using namespace std;
 
+string getQuotedText(string text, string errorMessage) {
+    size_t first = text.find('"');
+    size_t last = text.rfind('"');
+
+    if (first == string::npos || first == last) {
+        throw runtime_error(errorMessage);
+    }
+
+    return text.substr(first + 1, last - first - 1);
+}
+
+bool isNumber(string text) {
+    if (text.empty()) {
+        return false;
+    }
+
+    for (int i = 0; i < text.length(); i++) {
+        if (text[i] < '0' || text[i] > '9') {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void handleEcho(stringstream& ss, FileSystem& fs) {
+    string rest;
+
+    getline(ss, rest);
+
+    string text = getQuotedText(rest, "Invalid echo command!");
+
+    size_t last = rest.rfind('"');
+
+    stringstream afterText(rest.substr(last + 1));
+
+    string symbol;
+    string fileName;
+
+    afterText >> symbol >> fileName;
+
+    if (fileName == "" || (symbol != ">" && symbol != ">>")) {
+        throw runtime_error("Invalid echo command!");
+    }
+
+    fs.echo(fileName, text, symbol == ">>");
+}
+
+void handleGit(stringstream& ss, Repository& repo, FileSystem& fs) {
+    string sub;
+
+    ss >> sub;
+
+    if (sub == "config") {
+        string key;
+        string rest;
+
+        ss >> key;
+        getline(ss, rest);
+
+        string value = getQuotedText(rest, "Invalid config command!");
+
+        if (key == "" || value == "") {
+            throw runtime_error("Invalid config command!");
+        }
+
+        repo.config(key, value);
+
+        cout << "Configuration saved." << endl;
+    }
+    else if (sub == "init") {
+        repo.init(fs);
+    }
+    else if (sub == "add") {
+        string name;
+
+        ss >> name;
+
+        if (name == "") {
+            throw runtime_error("File name cannot be empty!");
+        }
+
+        repo.add(name, fs);
+    }
+    else if (sub == "reset") {
+        string name;
+
+        ss >> name;
+
+        if (name == "") {
+            throw runtime_error("File name cannot be empty!");
+        }
+
+        repo.reset(name, fs);
+    }
+    else if (sub == "commit") {
+        string flag;
+        string rest;
+
+        ss >> flag;
+        getline(ss, rest);
+
+        if (flag != "-m") {
+            throw runtime_error("Invalid commit command!");
+        }
+
+        string message = getQuotedText(rest, "Invalid commit command!");
+
+        repo.commit(message, fs);
+    }
+    else if (sub == "status") {
+        repo.status(fs);
+    }
+    else if (sub == "log") {
+        repo.log();
+    }
+    else if (sub == "branch") {
+        string arg;
+
+        ss >> arg;
+
+        if (arg == "-d") {
+            string name;
+
+            ss >> name;
+
+            if (name == "") {
+                throw runtime_error("Branch name cannot be empty!");
+            }
+
+            repo.deleteBranch(name);
+        }
+        else {
+            repo.branch(arg);
+        }
+    }
+    else if (sub == "checkout") {
+        string target;
+
+        ss >> target;
+
+        if (target == "") {
+            throw runtime_error("Checkout target cannot be empty!");
+        }
+
+        if (isNumber(target)) {
+            if (target.length() > 9) {
+                throw runtime_error("Commit does not exist!");
+            }
+
+            repo.checkout(stoi(target), fs);
+        }
+        else {
+            repo.checkout(target, fs);
+        }
+    }
+    else if (sub == "diff") {
+        string name;
+
+        ss >> name;
+
+        if (name == "") {
+            throw runtime_error("File name cannot be empty!");
+        }
+
+        repo.diff(name, fs);
+    }
+    else if (sub == "merge") {
+        string branchName;
+
+        ss >> branchName;
+
+        if (branchName == "") {
+            throw runtime_error("Branch name cannot be empty!");
+        }
+
+        repo.merge(branchName, fs);
+    }
+    else {
+        throw runtime_error("Invalid git command!");
+    }
+}
+
 int main() {
     string command;
     Repository repo;
@@ -14,7 +197,11 @@ int main() {
 
     while (true) {
         cout << "$ ";
-        getline(cin, command);
+
+        if (!getline(cin, command)) {
+            break;
+        }
+
         stringstream ss(command);
         string action;
 
@@ -25,27 +212,8 @@ int main() {
                 cout << "Program ended." << endl;
                 break;
             }
-            else if (action == "config") {
-                string key;
-                string value;
-
-                ss >> key;
-                getline(ss, value);
-
-                if (key == "" || value == "") {
-                    throw runtime_error("Invalid config command!");
-                }
-
-                if (value[0] == ' ') {
-                    value.erase(0, 1);
-                }
-
-                repo.config(key, value);
-
-                cout << "Configuration saved." << endl;
-            }
-            else if (action == "init") {
-                repo.init();
+            else if (action == "git") {
+                handleGit(ss, repo, fs);
             }
             else if (action == "mkdir") {
                 string dirName;
@@ -87,21 +255,7 @@ int main() {
                 fs.touch(fileName);
             }
             else if (action == "echo") {
-                string fileName;
-                string content;
-
-                ss >> fileName;
-                getline(ss, content);
-
-                if (fileName == "" || content == "") {
-                    throw runtime_error("Invalid echo command!");
-                }
-
-                if (content[0] == ' ') {
-                    content.erase(0, 1);
-                }
-
-                fs.echo(fileName, content);
+                handleEcho(ss, fs);
             }
             else if (action == "cat") {
                 string fileName;
@@ -124,81 +278,6 @@ int main() {
                 }
 
                 fs.rm(fileName);
-            }
-            else if (action == "add") {
-                string fileName;
-
-                ss >> fileName;
-
-                if (fileName == "") {
-                    throw runtime_error("File name cannot be empty!");
-                }
-
-                vector<string> content = fs.getFileContent(fileName);
-
-                repo.add(fileName, content);
-            }
-            else if (action == "reset") {
-                string fileName;
-
-                ss >> fileName;
-
-                if (fileName == "") {
-                    throw runtime_error("File name cannot be empty!");
-                }
-
-                repo.reset(fileName);
-            }
-            else if (action == "commit") {
-                string message;
-
-                getline(ss, message);
-
-                if (message.empty()) {
-                    throw runtime_error("Commit message cannot be empty!");
-                }
-
-                if (message[0] == ' ') {
-                    message.erase(0, 1);
-                }
-
-                repo.commit(message);
-            }
-            else if (action == "log") {
-                repo.log();
-            }
-            else if (action == "status") {
-                repo.status();
-            }
-            else if (action == "branch") {
-                string branchName;
-
-                ss >> branchName;
-
-                repo.branch(branchName);
-            }
-            else if (action == "checkout") {
-                string target;
-
-                ss >> target;
-
-                if (target == "") {
-                    throw runtime_error("Checkout target cannot be empty!");
-                }
-
-                if (target[0] >= '0' && target[0] <= '9') {
-                    int commitId = stoi(target);
-                    repo.checkout(commitId, fs);
-                }
-                else {
-                    repo.checkout(target, fs);
-                }
-            }
-            else if (action == "hello") {
-                cout << "Hello!" << endl;
-            }
-            else if (action == "test") {
-                cout << "Test successful!" << endl;
             }
             else if (action == "") {
                 throw runtime_error("Empty command!");

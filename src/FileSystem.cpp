@@ -1,5 +1,6 @@
 #include "FileSystem.h"
 #include <stdexcept>
+#include <algorithm>
 
 File::File(string fileName) {
     name = fileName;
@@ -13,434 +14,452 @@ FileSystem::FileSystem() : root("/") {
     currentPath = "/";
 }
 
-void FileSystem::pwd() {
-    cout << currentPath << endl;
-}
-void FileSystem::mkdir(string dirName) {
+vector<string> FileSystem::splitPath(string path) {
+    vector<string> parts;
+    string part = "";
 
-    if (dirName.empty()) {
-        throw runtime_error("Directory name cannot be empty!");
-    }
+    for (int i = 0; i < path.length(); i++) {
+        if (path[i] == '/') {
+            if (part != "") {
+                parts.push_back(part);
+            }
 
-    if (dirName == "." || dirName == "..") {
-        throw runtime_error("Invalid directory name!");
-    }
-
-    for (int i = 0; i < dirName.length(); i++) {
-        char c = dirName[i];
-
-        if (!((c >= 'a' && c <= 'z') ||
-              (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') ||
-              c == '_' || c == '-' || c == '.')) {
-            throw runtime_error("Invalid directory name!");
+            part = "";
+        }
+        else {
+            part += path[i];
         }
     }
 
-    for (int i = 0; i < root.directories.size(); i++) {
-        if (root.directories[i].name == dirName) {
-            throw runtime_error("Directory already exists!");
-        }
+    if (part != "") {
+        parts.push_back(part);
     }
 
-    root.directories.push_back(Directory(dirName));
-
-    cout << "Directory created successfully." << endl;
+    return parts;
 }
-void FileSystem::cd(string path) {
 
+string FileSystem::normalizePath(string path) {
     if (path.empty()) {
         throw runtime_error("Path cannot be empty!");
     }
 
-    if (path == "/") {
-        currentPath = "/";
-        cout << "Changed directory to root." << endl;
-        return;
+    vector<string> parts;
+
+    if (path[0] != '/') {
+        parts = splitPath(currentPath);
     }
 
-    if (path == "..") {
+    vector<string> tokens = splitPath(path);
 
-        if (currentPath == "/") {
-            throw runtime_error("Already in root directory!");
+    for (int i = 0; i < tokens.size(); i++) {
+        if (tokens[i] == ".") {
+            continue;
         }
 
-        currentPath = "/";
-        cout << "Changed directory to root." << endl;
-        return;
-    }
-
-    if (path == ".") {
-        cout << "Already in current directory." << endl;
-        return;
-    }
-
-    string dirName = path;
-
-    if (path[0] == '/') {
-        dirName = path.substr(1);
-    }
-
-    for (int i = 0; i < root.directories.size(); i++) {
-
-        if (root.directories[i].name == dirName) {
-
-            currentPath = "/" + dirName;
-
-            cout << "Directory changed successfully." << endl;
-            return;
-        }
-    }
-
-    throw runtime_error("Directory not found!");
-}
-void FileSystem::ls() {
-
-    Directory* currentDirectory = &root;
-
-    if (currentPath != "/") {
-
-        string dirName = currentPath.substr(1);
-
-        bool found = false;
-
-        for (int i = 0; i < root.directories.size(); i++) {
-
-            if (root.directories[i].name == dirName) {
-
-                currentDirectory = &root.directories[i];
-                found = true;
-                break;
+        if (tokens[i] == "..") {
+            if (parts.empty()) {
+                throw runtime_error("Already in root directory!");
             }
+
+            parts.pop_back();
         }
-
-        if (!found) {
-            throw runtime_error("Current directory not found!");
+        else {
+            parts.push_back(tokens[i]);
         }
     }
 
-    if (currentDirectory->directories.empty() &&
-        currentDirectory->files.empty()) {
+    string result = "/";
 
-        cout << "Directory is empty." << endl;
-        return;
+    for (int i = 0; i < parts.size(); i++) {
+        result += parts[i];
+
+        if (i + 1 < parts.size()) {
+            result += "/";
+        }
     }
 
-    for (int i = 0; i < currentDirectory->directories.size(); i++) {
-        cout << currentDirectory->directories[i].name << endl;
-    }
-
-    for (int i = 0; i < currentDirectory->files.size(); i++) {
-        cout << currentDirectory->files[i].name << endl;
-    }
+    return result;
 }
-void FileSystem::touch(string fileName) {
 
-    if (fileName.empty()) {
-        throw runtime_error("File name cannot be empty!");
+bool FileSystem::isValidName(string name) {
+    if (name.empty() || name == "." || name == "..") {
+        return false;
     }
 
-    if (fileName == "." || fileName == "..") {
-        throw runtime_error("Invalid file name!");
-    }
-
-    for (int i = 0; i < fileName.length(); i++) {
-
-        char c = fileName[i];
+    for (int i = 0; i < name.length(); i++) {
+        char c = name[i];
 
         if (!((c >= 'a' && c <= 'z') ||
               (c >= 'A' && c <= 'Z') ||
               (c >= '0' && c <= '9') ||
               c == '_' || c == '-' || c == '.')) {
-
-            throw runtime_error("Invalid file name!");
+            return false;
         }
     }
 
-    Directory* currentDirectory = &root;
+    return true;
+}
 
-    if (currentPath != "/") {
+Directory* FileSystem::findDirectory(string absolutePath) {
+    Directory* current = &root;
+    vector<string> parts = splitPath(absolutePath);
 
-        string dirName = currentPath.substr(1);
-
+    for (int i = 0; i < parts.size(); i++) {
         bool found = false;
 
-        for (int i = 0; i < root.directories.size(); i++) {
-
-            if (root.directories[i].name == dirName) {
-
-                currentDirectory = &root.directories[i];
+        for (int j = 0; j < current->directories.size(); j++) {
+            if (current->directories[j].name == parts[i]) {
+                current = &current->directories[j];
                 found = true;
                 break;
             }
         }
 
-        if (!found) {
-            throw runtime_error("Current directory not found!");
+        if (found == false) {
+            return nullptr;
         }
     }
 
-    for (int i = 0; i < currentDirectory->files.size(); i++) {
+    return current;
+}
 
-        if (currentDirectory->files[i].name == fileName) {
-            throw runtime_error("File already exists!");
+File* FileSystem::findFile(string absolutePath) {
+    vector<string> parts = splitPath(absolutePath);
+
+    if (parts.empty()) {
+        return nullptr;
+    }
+
+    string fileName = parts.back();
+    Directory* current = &root;
+
+    for (int i = 0; i + 1 < parts.size(); i++) {
+        bool found = false;
+
+        for (int j = 0; j < current->directories.size(); j++) {
+            if (current->directories[j].name == parts[i]) {
+                current = &current->directories[j];
+                found = true;
+                break;
+            }
+        }
+
+        if (found == false) {
+            return nullptr;
         }
     }
 
-    currentDirectory->files.push_back(File(fileName));
+    for (int j = 0; j < current->files.size(); j++) {
+        if (current->files[j].name == fileName) {
+            return &current->files[j];
+        }
+    }
+
+    return nullptr;
+}
+
+void FileSystem::collectFiles(Directory& directory, string path, vector<string>& result) {
+    for (int i = 0; i < directory.files.size(); i++) {
+        result.push_back(path + "/" + directory.files[i].name);
+    }
+
+    for (int i = 0; i < directory.directories.size(); i++) {
+        collectFiles(directory.directories[i],
+                     path + "/" + directory.directories[i].name,
+                     result);
+    }
+}
+
+void FileSystem::pwd() {
+    cout << currentPath << endl;
+}
+
+void FileSystem::mkdir(string dirName) {
+    if (dirName.empty()) {
+        throw runtime_error("Directory name cannot be empty!");
+    }
+
+    if (isValidName(dirName) == false) {
+        throw runtime_error("Invalid directory name!");
+    }
+
+    Directory* current = findDirectory(currentPath);
+
+    if (current == nullptr) {
+        throw runtime_error("Current directory not found!");
+    }
+
+    for (int i = 0; i < current->directories.size(); i++) {
+        if (current->directories[i].name == dirName) {
+            throw runtime_error("Directory already exists!");
+        }
+    }
+
+    for (int i = 0; i < current->files.size(); i++) {
+        if (current->files[i].name == dirName) {
+            throw runtime_error("A file with this name already exists!");
+        }
+    }
+
+    current->directories.push_back(Directory(dirName));
+
+    cout << "Directory created successfully." << endl;
+}
+
+void FileSystem::cd(string path) {
+    string target = normalizePath(path);
+
+    if (findDirectory(target) == nullptr) {
+        throw runtime_error("Directory not found!");
+    }
+
+    currentPath = target;
+
+    cout << "Directory changed successfully." << endl;
+}
+
+void FileSystem::ls() {
+    Directory* current = findDirectory(currentPath);
+
+    if (current == nullptr) {
+        throw runtime_error("Current directory not found!");
+    }
+
+    vector<string> names;
+
+    for (int i = 0; i < current->directories.size(); i++) {
+        names.push_back(current->directories[i].name);
+    }
+
+    for (int i = 0; i < current->files.size(); i++) {
+        names.push_back(current->files[i].name);
+    }
+
+    sort(names.begin(), names.end());
+
+    for (int i = 0; i < names.size(); i++) {
+        cout << names[i] << endl;
+    }
+}
+
+void FileSystem::touch(string fileName) {
+    if (fileName.empty()) {
+        throw runtime_error("File name cannot be empty!");
+    }
+
+    if (isValidName(fileName) == false) {
+        throw runtime_error("Invalid file name!");
+    }
+
+    Directory* current = findDirectory(currentPath);
+
+    if (current == nullptr) {
+        throw runtime_error("Current directory not found!");
+    }
+
+    for (int i = 0; i < current->directories.size(); i++) {
+        if (current->directories[i].name == fileName) {
+            throw runtime_error("A directory with this name already exists!");
+        }
+    }
+
+    for (int i = 0; i < current->files.size(); i++) {
+        if (current->files[i].name == fileName) {
+            return;
+        }
+    }
+
+    current->files.push_back(File(fileName));
 
     cout << "File created successfully." << endl;
 }
-void FileSystem::echo(string fileName, string text) {
 
+void FileSystem::echo(string fileName, string text, bool append) {
     if (fileName.empty()) {
         throw runtime_error("File name cannot be empty!");
     }
 
-    Directory* currentDirectory = &root;
+    if (isValidName(fileName) == false) {
+        throw runtime_error("Invalid file name!");
+    }
 
-    if (currentPath != "/") {
+    Directory* current = findDirectory(currentPath);
 
-        string dirName = currentPath.substr(1);
+    if (current == nullptr) {
+        throw runtime_error("Current directory not found!");
+    }
 
-        bool found = false;
-
-        for (int i = 0; i < root.directories.size(); i++) {
-
-            if (root.directories[i].name == dirName) {
-
-                currentDirectory = &root.directories[i];
-                found = true;
-                break;
-            }
-        }
-
-        if (!found) {
-            throw runtime_error("Current directory not found!");
+    for (int i = 0; i < current->directories.size(); i++) {
+        if (current->directories[i].name == fileName) {
+            throw runtime_error("Cannot write to a directory!");
         }
     }
 
-    bool fileFound = false;
+    File* file = nullptr;
 
-    for (int i = 0; i < currentDirectory->files.size(); i++) {
-
-        if (currentDirectory->files[i].name == fileName) {
-
-            currentDirectory->files[i].lines.push_back(text);
-
-            fileFound = true;
+    for (int i = 0; i < current->files.size(); i++) {
+        if (current->files[i].name == fileName) {
+            file = &current->files[i];
             break;
         }
     }
 
-    if (!fileFound) {
-        throw runtime_error("File not found!");
+    if (file == nullptr) {
+        current->files.push_back(File(fileName));
+        file = &current->files.back();
     }
+
+    if (append == false) {
+        file->lines.clear();
+    }
+
+    file->lines.push_back(text);
 
     cout << "Text added successfully." << endl;
 }
-void FileSystem::cat(string fileName) {
 
+void FileSystem::cat(string fileName) {
     if (fileName.empty()) {
         throw runtime_error("File name cannot be empty!");
     }
 
-    Directory* currentDirectory = &root;
+    File* file = findFile(getAbsolutePath(fileName));
 
-    if (currentPath != "/") {
-
-        string dirName = currentPath.substr(1);
-
-        bool found = false;
-
-        for (int i = 0; i < root.directories.size(); i++) {
-
-            if (root.directories[i].name == dirName) {
-
-                currentDirectory = &root.directories[i];
-                found = true;
-                break;
-            }
-        }
-
-        if (!found) {
-            throw runtime_error("Current directory not found!");
-        }
-    }
-
-    bool fileFound = false;
-
-    for (int i = 0; i < currentDirectory->files.size(); i++) {
-
-        if (currentDirectory->files[i].name == fileName) {
-
-            fileFound = true;
-
-            for (int j = 0; j < currentDirectory->files[i].lines.size(); j++) {
-
-                cout << currentDirectory->files[i].lines[j] << endl;
-            }
-
-            break;
-        }
-    }
-
-    if (!fileFound) {
+    if (file == nullptr) {
         throw runtime_error("File not found!");
     }
-}
-void FileSystem::rm(string fileName) {
 
+    for (int i = 0; i < file->lines.size(); i++) {
+        cout << file->lines[i] << endl;
+    }
+}
+
+void FileSystem::rm(string fileName) {
     if (fileName.empty()) {
         throw runtime_error("File name cannot be empty!");
     }
 
-    Directory* currentDirectory = &root;
+    string absolutePath = getAbsolutePath(fileName);
 
-    if (currentPath != "/") {
-
-        string dirName = currentPath.substr(1);
-
-        bool found = false;
-
-        for (int i = 0; i < root.directories.size(); i++) {
-
-            if (root.directories[i].name == dirName) {
-
-                currentDirectory = &root.directories[i];
-                found = true;
-                break;
-            }
-        }
-
-        if (!found) {
-            throw runtime_error("Current directory not found!");
-        }
+    if (findDirectory(absolutePath) != nullptr) {
+        throw runtime_error("Cannot remove a directory!");
     }
 
-    for (int i = 0; i < currentDirectory->directories.size(); i++) {
-
-        if (currentDirectory->directories[i].name == fileName) {
-            throw runtime_error("Cannot remove a directory!");
-        }
-    }
-
-    bool fileFound = false;
-
-    for (int i = 0; i < currentDirectory->files.size(); i++) {
-
-        if (currentDirectory->files[i].name == fileName) {
-
-            currentDirectory->files.erase(
-                currentDirectory->files.begin() + i
-            );
-
-            fileFound = true;
-            break;
-        }
-    }
-
-    if (!fileFound) {
+    if (removeFile(absolutePath) == false) {
         throw runtime_error("File not found!");
     }
 
     cout << "File removed successfully." << endl;
 }
 
-vector<string> FileSystem::getFileContent(string fileName) {
-    if (fileName.empty()) {
+string FileSystem::getCurrentPath() {
+    return currentPath;
+}
+
+string FileSystem::getAbsolutePath(string name) {
+    if (currentPath == "/") {
+        return "/" + name;
+    }
+
+    return currentPath + "/" + name;
+}
+
+vector<string> FileSystem::getAllFilePaths() {
+    vector<string> result;
+
+    collectFiles(root, "", result);
+
+    sort(result.begin(), result.end());
+
+    return result;
+}
+
+bool FileSystem::fileExists(string absolutePath) {
+    return findFile(absolutePath) != nullptr;
+}
+
+vector<string> FileSystem::getFileContent(string absolutePath) {
+    File* file = findFile(absolutePath);
+
+    if (file == nullptr) {
+        throw runtime_error("File not found!");
+    }
+
+    return file->lines;
+}
+
+void FileSystem::setFileContent(string absolutePath, vector<string> content) {
+    vector<string> parts = splitPath(absolutePath);
+
+    if (parts.empty()) {
         throw runtime_error("File name cannot be empty!");
     }
 
-    Directory* currentDirectory = &root;
+    Directory* current = &root;
 
-    if (currentPath != "/") {
-        string dirName = currentPath.substr(1);
+    for (int i = 0; i + 1 < parts.size(); i++) {
         bool found = false;
 
-        for (int i = 0; i < root.directories.size(); i++) {
-            if (root.directories[i].name == dirName) {
-                currentDirectory = &root.directories[i];
-                found = true;
-                break;
-            }
-        }
-
-        if (!found) {
-            throw runtime_error("Current directory not found!");
-        }
-    }
-
-    for (int i = 0; i < currentDirectory->files.size(); i++) {
-        if (currentDirectory->files[i].name == fileName) {
-            return currentDirectory->files[i].lines;
-        }
-    }
-
-    throw runtime_error("File not found!");
-}
-
-vector<string> FileSystem::getFileNames() {
-    Directory* currentDirectory = &root;
-
-    if (currentPath != "/") {
-        string dirName = currentPath.substr(1);
-        bool found = false;
-
-        for (int i = 0; i < root.directories.size(); i++) {
-            if (root.directories[i].name == dirName) {
-                currentDirectory = &root.directories[i];
+        for (int j = 0; j < current->directories.size(); j++) {
+            if (current->directories[j].name == parts[i]) {
+                current = &current->directories[j];
                 found = true;
                 break;
             }
         }
 
         if (found == false) {
-            throw runtime_error("Current directory not found!");
+            current->directories.push_back(Directory(parts[i]));
+            current = &current->directories.back();
         }
     }
 
-    vector<string> fileNames;
+    string fileName = parts.back();
 
-    for (int i = 0; i < currentDirectory->files.size(); i++) {
-        fileNames.push_back(currentDirectory->files[i].name);
-    }
-
-    return fileNames;
-}
-
-void FileSystem::setFileContent(string fileName, vector<string> content) {
-    if (fileName.empty()) {
-        throw runtime_error("File name cannot be empty!");
-    }
-
-    Directory* currentDirectory = &root;
-
-    if (currentPath != "/") {
-        string dirName = currentPath.substr(1);
-        bool found = false;
-
-        for (int i = 0; i < root.directories.size(); i++) {
-            if (root.directories[i].name == dirName) {
-                currentDirectory = &root.directories[i];
-                found = true;
-                break;
-            }
-        }
-
-        if (found == false) {
-            throw runtime_error("Current directory not found!");
-        }
-    }
-
-    for (int i = 0; i < currentDirectory->files.size(); i++) {
-        if (currentDirectory->files[i].name == fileName) {
-            currentDirectory->files[i].lines = content;
+    for (int j = 0; j < current->files.size(); j++) {
+        if (current->files[j].name == fileName) {
+            current->files[j].lines = content;
             return;
         }
     }
 
     File newFile(fileName);
     newFile.lines = content;
-    currentDirectory->files.push_back(newFile);
+    current->files.push_back(newFile);
+}
+
+bool FileSystem::removeFile(string absolutePath) {
+    vector<string> parts = splitPath(absolutePath);
+
+    if (parts.empty()) {
+        return false;
+    }
+
+    string fileName = parts.back();
+    Directory* current = &root;
+
+    for (int i = 0; i + 1 < parts.size(); i++) {
+        bool found = false;
+
+        for (int j = 0; j < current->directories.size(); j++) {
+            if (current->directories[j].name == parts[i]) {
+                current = &current->directories[j];
+                found = true;
+                break;
+            }
+        }
+
+        if (found == false) {
+            return false;
+        }
+    }
+
+    for (int j = 0; j < current->files.size(); j++) {
+        if (current->files[j].name == fileName) {
+            current->files.erase(current->files.begin() + j);
+            return true;
+        }
+    }
+
+    return false;
 }
