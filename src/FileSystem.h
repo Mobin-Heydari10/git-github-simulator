@@ -39,6 +39,9 @@ public:
     void echo(string fileName, string text);
     void cat(string fileName);
     void rm(string fileName);
+    vector<string> getFileContent(string fileName);
+    vector<string> getFileNames();
+    void setFileContent(string fileName, vector<string> content);
 };
 
 #endif

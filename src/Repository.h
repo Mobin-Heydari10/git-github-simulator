@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <stdexcept>
+#include "FileSystem.h"
 
 #include "Commit.h"
 #include "Branch.h"
@@ -25,6 +26,12 @@ private:
     vector<Branch> branches;
     string currentBranchName;
 
+    bool detachedHead;
+    vector<StagedFile> getCommitSnapshot(int commitId);
+    bool hasStagedChanges();
+    bool hasModifiedChanges(FileSystem& fileSystem);
+    bool hasUntrackedConflict(FileSystem& fileSystem, vector<StagedFile> targetSnapshot);
+    void restoreSnapshot(FileSystem& fileSystem, vector<StagedFile> targetSnapshot);
 public:
     Repository();
 
@@ -49,6 +56,8 @@ public:
 
     void branch(string name = "");
     vector<Branch> getBranches();
+    void checkout(string branchName, FileSystem& fileSystem);
+    void checkout(int commitId, FileSystem& fileSystem);
 };
 
 #endif

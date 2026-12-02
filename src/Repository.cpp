@@ -6,8 +6,10 @@ Repository::Repository() {
     userName = "";
     userEmail = "";
 
-    nextCommitId=1;
-    headCommitId=0;
+    nextCommitId = 1;
+    headCommitId = 0;
+
+    detachedHead = false;
 }
 
 void Repository::config(string key, string value) {
@@ -51,6 +53,7 @@ void Repository::init() {
     currentBranchName = "main";
 
     branches.push_back(Branch("main", 0));
+    detachedHead = false;
 
     cout << "Initialized empty Git repository." << endl;
 }
@@ -166,9 +169,12 @@ void Repository::commit(string message) {
 
     headCommitId = nextCommitId;
 
-    for (int i = 0; i < branches.size(); i++) {
-        if (branches[i].getName() == currentBranchName) {
-            branches[i].setCommitId(headCommitId);
+    if (detachedHead == false) {
+        for (int i = 0; i < branches.size(); i++) {
+            if (branches[i].getName() == currentBranchName) {
+                branches[i].setCommitId(headCommitId);
+                break;
+            }
         }
     }
 
@@ -213,6 +219,13 @@ void Repository::reset(string fileName) {
     throw runtime_error("File not found in staging area!");
 }
 void Repository::status() {
+    if (detachedHead == true) {
+        cout << "HEAD detached at " << headCommitId << endl;
+    }
+    else {
+        cout << "On branch " << currentBranchName << endl;
+    }
+
     if (initialized == false) {
         throw runtime_error("Repository is not initialized!");
     }
@@ -313,7 +326,6 @@ void Repository::branch(string name) {
         throw runtime_error("Repository is not initialized!");
     }
 
-    // اگر اسم شاخه وارد نشده باشد
     if (name == "") {
         cout << "Branches:" << endl;
 
@@ -334,14 +346,12 @@ void Repository::branch(string name) {
         return;
     }
 
-    // بررسی تکراری نبودن نام شاخه
     for (int i = 0; i < branches.size(); i++) {
         if (branches[i].getName() == name) {
             throw runtime_error("Branch already exists!");
         }
     }
 
-    // ایجاد شاخه جدید
     branches.push_back(Branch(name, headCommitId));
 
     cout << "Branch " << name << " created." << endl;
@@ -349,4 +359,217 @@ void Repository::branch(string name) {
 
 vector<Branch> Repository::getBranches() {
     return branches;
+}
+
+vector<StagedFile> Repository::getCommitSnapshot(int commitId) {
+    for (int i = 0; i < commits.size(); i++) {
+        if (commits[i].getId() == commitId) {
+            return commits[i].getSnapshot();
+        }
+    }
+
+    throw runtime_error("Commit does not exist!");
+}
+
+bool Repository::hasStagedChanges() {
+    vector<StagedFile> lastSnapshot;
+
+    if (headCommitId != 0) {
+        lastSnapshot = getCommitSnapshot(headCommitId);
+    }
+
+    if (stagingArea.size() != lastSnapshot.size()) {
+        return true;
+    }
+
+    for (int i = 0; i < stagingArea.size(); i++) {
+        bool found = false;
+
+        for (int j = 0; j < lastSnapshot.size(); j++) {
+            if (stagingArea[i].fileName == lastSnapshot[j].fileName) {
+                found = true;
+
+                if (stagingArea[i].content != lastSnapshot[j].content) {
+                    return true;
+                }
+
+                break;
+            }
+        }
+
+        if (found == false) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool Repository::hasModifiedChanges(FileSystem& fileSystem) {
+    for (int i = 0; i < stagingArea.size(); i++) {
+        try {
+            vector<string> currentContent =
+                fileSystem.getFileContent(stagingArea[i].fileName);
+
+            if (currentContent != stagingArea[i].content) {
+                return true;
+            }
+        }
+        catch (runtime_error& e) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool Repository::hasUntrackedConflict(FileSystem& fileSystem, vector<StagedFile> targetSnapshot) {
+    vector<string> fileNames = fileSystem.getFileNames();
+
+    for (int i = 0; i < fileNames.size(); i++) {
+        bool tracked = false;
+
+        for (int j = 0; j < stagingArea.size(); j++) {
+            if (fileNames[i] == stagingArea[j].fileName) {
+                tracked = true;
+                break;
+            }
+        }
+
+        if (tracked == false) {
+            for (int j = 0; j < targetSnapshot.size(); j++) {
+                if (fileNames[i] == targetSnapshot[j].fileName) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
+void Repository::restoreSnapshot(FileSystem& fileSystem, vector<StagedFile> targetSnapshot) {
+    for (int i = 0; i < stagingArea.size(); i++) {
+        bool found = false;
+
+        for (int j = 0; j < targetSnapshot.size(); j++) {
+            if (stagingArea[i].fileName == targetSnapshot[j].fileName) {
+                found = true;
+                break;
+            }
+        }
+
+        if (found == false) {
+            fileSystem.rm(stagingArea[i].fileName);
+        }
+    }
+
+    for (int i = 0; i < targetSnapshot.size(); i++) {
+        fileSystem.setFileContent(
+            targetSnapshot[i].fileName,
+            targetSnapshot[i].content
+        );
+    }
+
+    stagingArea = targetSnapshot;
+}
+
+void Repository::checkout(string branchName, FileSystem& fileSystem) {
+    if (initialized == false) {
+        throw runtime_error("Repository is not initialized!");
+    }
+
+    if (branchName == "") {
+        throw runtime_error("Branch name cannot be empty!");
+    }
+
+    if (branchName == currentBranchName) {
+        cout << "Already on branch " << branchName << endl;
+        return;
+    }
+
+    if (hasStagedChanges()) {
+        throw runtime_error("You have staged changes!");
+    }
+
+    if (hasModifiedChanges(fileSystem)) {
+        throw runtime_error("You have modified files!");
+    }
+
+    int targetCommitId = -1;
+    bool found = false;
+
+    for (int i = 0; i < branches.size(); i++) {
+        if (branches[i].getName() == branchName) {
+            targetCommitId = branches[i].getCommitId();
+            found = true;
+            break;
+        }
+    }
+
+    if (found == false) {
+        throw runtime_error("Branch does not exist!");
+    }
+
+    vector<StagedFile> targetSnapshot;
+
+    if (targetCommitId != 0) {
+        targetSnapshot = getCommitSnapshot(targetCommitId);
+    }
+
+    if (hasUntrackedConflict(fileSystem, targetSnapshot)) {
+        throw runtime_error("Untracked files would be overwritten!");
+    }
+
+    restoreSnapshot(fileSystem, targetSnapshot);
+
+    headCommitId = targetCommitId;
+    currentBranchName = branchName;
+    detachedHead = false;
+
+    cout << "Switched to branch " << branchName << endl;
+}
+
+void Repository::checkout(int commitId, FileSystem& fileSystem) {
+    if (initialized == false) {
+        throw runtime_error("Repository is not initialized!");
+    }
+
+    if (commitId <= 0) {
+        throw runtime_error("Invalid commit ID!");
+    }
+
+    if (hasStagedChanges()) {
+        throw runtime_error("You have staged changes!");
+    }
+
+    if (hasModifiedChanges(fileSystem)) {
+        throw runtime_error("You have modified files!");
+    }
+
+    bool found = false;
+
+    for (int i = 0; i < commits.size(); i++) {
+        if (commits[i].getId() == commitId) {
+            found = true;
+            break;
+        }
+    }
+
+    if (found == false) {
+        throw runtime_error("Commit does not exist!");
+    }
+
+    vector<StagedFile> targetSnapshot = getCommitSnapshot(commitId);
+
+    if (hasUntrackedConflict(fileSystem, targetSnapshot)) {
+        throw runtime_error("Untracked files would be overwritten!");
+    }
+
+    restoreSnapshot(fileSystem, targetSnapshot);
+
+    headCommitId = commitId;
+    detachedHead = true;
+
+    cout << "HEAD is now at commit " << commitId << endl;
 }
