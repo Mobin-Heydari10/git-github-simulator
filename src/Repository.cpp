@@ -93,7 +93,8 @@ static bool sameLine(bool hasA, string a, bool hasB, string b) {
 }
 
 static bool mergeLines(vector<string>& base, vector<string>& ours,
-                       vector<string>& theirs, vector<string>& result) {
+                       vector<string>& theirs, string branchName,
+                       vector<string>& result) {
     int length = base.size();
 
     if (ours.size() > length) {
@@ -145,6 +146,20 @@ static bool mergeLines(vector<string>& base, vector<string>& ours,
         }
         else {
             clean = false;
+
+            result.push_back("<<<<<<< HEAD");
+
+            if (hasOurs) {
+                result.push_back(ourLine);
+            }
+
+            result.push_back("=======");
+
+            if (hasTheirs) {
+                result.push_back(theirLine);
+            }
+
+            result.push_back(">>>>>>> " + branchName);
         }
     }
 
@@ -161,6 +176,9 @@ Repository::Repository() {
     headCommitId = 0;
 
     detachedHead = false;
+
+    mergeInProgress = false;
+    mergeTargetId = 0;
 }
 
 void Repository::config(string key, string value) {
@@ -207,6 +225,10 @@ void Repository::init(FileSystem& fileSystem) {
 
     branches.push_back(Branch("main", 0));
     detachedHead = false;
+
+    mergeInProgress = false;
+    mergeTargetId = 0;
+    unresolvedFiles.clear();
 
     cout << "Initialized empty Git repository." << endl;
 }
@@ -288,6 +310,15 @@ void Repository::stageFile(string repoPath, vector<string> content) {
     stagingArea.push_back(file);
 }
 
+void Repository::markResolved(string repoPath) {
+    for (int i = 0; i < unresolvedFiles.size(); i++) {
+        if (unresolvedFiles[i] == repoPath) {
+            unresolvedFiles.erase(unresolvedFiles.begin() + i);
+            return;
+        }
+    }
+}
+
 void Repository::add(string name, FileSystem& fileSystem) {
 
     if (initialized == false) {
@@ -328,6 +359,12 @@ void Repository::add(string name, FileSystem& fileSystem) {
             }
         }
 
+        for (int i = unresolvedFiles.size() - 1; i >= 0; i--) {
+            if (startsWith(unresolvedFiles[i], prefix)) {
+                unresolvedFiles.erase(unresolvedFiles.begin() + i);
+            }
+        }
+
         cout << "Files added to staging area." << endl;
         return;
     }
@@ -339,6 +376,7 @@ void Repository::add(string name, FileSystem& fileSystem) {
 
     if (fileSystem.fileExists(absolutePath)) {
         stageFile(repoPath, fileSystem.getFileContent(absolutePath));
+        markResolved(repoPath);
 
         if (alreadyStaged) {
             cout << "File updated in staging area." << endl;
@@ -350,7 +388,15 @@ void Repository::add(string name, FileSystem& fileSystem) {
         return;
     }
 
-    if (alreadyStaged == false) {
+    bool wasUnresolved = false;
+
+    for (int i = 0; i < unresolvedFiles.size(); i++) {
+        if (unresolvedFiles[i] == repoPath) {
+            wasUnresolved = true;
+        }
+    }
+
+    if (alreadyStaged == false && wasUnresolved == false) {
         throw runtime_error("File not found!");
     }
 
@@ -360,6 +406,8 @@ void Repository::add(string name, FileSystem& fileSystem) {
             break;
         }
     }
+
+    markResolved(repoPath);
 
     cout << "File deletion added to staging area." << endl;
 }
@@ -405,6 +453,37 @@ void Repository::commit(string message, FileSystem& fileSystem) {
 
     if (message.empty()) {
         throw runtime_error("Commit message cannot be empty!");
+    }
+
+    if (mergeInProgress == true) {
+        if (unresolvedFiles.empty() == false) {
+            throw runtime_error("You have unresolved conflicts!");
+        }
+
+        Commit mergeCommit(
+            nextCommitId,
+            message,
+            userName + " <" + userEmail + ">",
+            currentTimeString(),
+            headCommitId,
+            mergeTargetId,
+            stagingArea
+        );
+
+        commits.push_back(mergeCommit);
+
+        headCommitId = nextCommitId;
+        setCurrentBranchCommit(headCommitId);
+
+        nextCommitId++;
+
+        mergeInProgress = false;
+        mergeTargetId = 0;
+
+        cout << "[" << currentBranchName << " " << headCommitId << "] "
+             << message << endl;
+
+        return;
     }
 
     if (hasStagedChanges() == false) {
@@ -802,6 +881,10 @@ void Repository::checkout(string branchName, FileSystem& fileSystem) {
         throw runtime_error("Repository is not initialized!");
     }
 
+    if (mergeInProgress == true) {
+        throw runtime_error("Merge in progress! Resolve conflicts and commit first.");
+    }
+
     if (branchName == "") {
         throw runtime_error("Branch name cannot be empty!");
     }
@@ -856,6 +939,10 @@ void Repository::checkout(string branchName, FileSystem& fileSystem) {
 void Repository::checkout(int commitId, FileSystem& fileSystem) {
     if (initialized == false) {
         throw runtime_error("Repository is not initialized!");
+    }
+
+    if (mergeInProgress == true) {
+        throw runtime_error("Merge in progress! Resolve conflicts and commit first.");
     }
 
     if (commitId <= 0) {
@@ -978,6 +1065,10 @@ void Repository::merge(string branchName, FileSystem& fileSystem) {
         throw runtime_error("Repository is not initialized!");
     }
 
+    if (mergeInProgress == true) {
+        throw runtime_error("Merge in progress! Resolve conflicts and commit first.");
+    }
+
     if (branchName == "") {
         throw runtime_error("Branch name cannot be empty!");
     }
@@ -1075,8 +1166,10 @@ void Repository::merge(string branchName, FileSystem& fileSystem) {
 
     sort(names.begin(), names.end());
 
-    vector<StagedFile> mergedSnapshot;
+    vector<StagedFile> newStaging;
+    vector<StagedFile> conflictFiles;
     vector<string> conflictMessages;
+    vector<string> conflictNames;
 
     for (int i = 0; i < names.size(); i++) {
         StagedFile* ours = findFile(ourSnapshot, names[i]);
@@ -1085,27 +1178,36 @@ void Repository::merge(string branchName, FileSystem& fileSystem) {
 
         if (sameFile(ours, theirs)) {
             if (ours != nullptr) {
-                mergedSnapshot.push_back(*ours);
+                newStaging.push_back(*ours);
             }
             continue;
         }
 
         if (sameFile(ours, base)) {
             if (theirs != nullptr) {
-                mergedSnapshot.push_back(*theirs);
+                newStaging.push_back(*theirs);
             }
             continue;
         }
 
         if (sameFile(theirs, base)) {
             if (ours != nullptr) {
-                mergedSnapshot.push_back(*ours);
+                newStaging.push_back(*ours);
             }
             continue;
         }
 
         if (ours == nullptr || theirs == nullptr) {
             conflictMessages.push_back("CONFLICT (modify/delete): " + names[i]);
+            conflictNames.push_back(names[i]);
+
+            if (ours != nullptr) {
+                newStaging.push_back(*ours);
+            }
+            else {
+                conflictFiles.push_back(*theirs);
+            }
+
             continue;
         }
 
@@ -1117,15 +1219,41 @@ void Repository::merge(string branchName, FileSystem& fileSystem) {
 
         vector<string> mergedLines;
 
-        if (mergeLines(baseLines, ours->content, theirs->content, mergedLines)) {
-            StagedFile mergedFile;
-            mergedFile.fileName = names[i];
-            mergedFile.content = mergedLines;
-            mergedSnapshot.push_back(mergedFile);
+        bool clean = mergeLines(baseLines, ours->content, theirs->content,
+                                branchName, mergedLines);
+
+        StagedFile mergedFile;
+        mergedFile.fileName = names[i];
+        mergedFile.content = mergedLines;
+
+        if (clean) {
+            newStaging.push_back(mergedFile);
         }
         else {
+            newStaging.push_back(*ours);
+            conflictFiles.push_back(mergedFile);
             conflictMessages.push_back("CONFLICT (content): Merge conflict in " + names[i]);
+            conflictNames.push_back(names[i]);
         }
+    }
+
+    vector<StagedFile> filesToWrite = newStaging;
+
+    for (int i = 0; i < conflictFiles.size(); i++) {
+        filesToWrite.push_back(conflictFiles[i]);
+    }
+
+    if (hasUntrackedConflict(fileSystem, filesToWrite)) {
+        throw runtime_error("Untracked files would be overwritten!");
+    }
+
+    restoreSnapshot(fileSystem, newStaging);
+
+    for (int i = 0; i < conflictFiles.size(); i++) {
+        fileSystem.setFileContent(
+            toAbsPath(conflictFiles[i].fileName),
+            conflictFiles[i].content
+        );
     }
 
     if (conflictMessages.empty() == false) {
@@ -1133,14 +1261,14 @@ void Repository::merge(string branchName, FileSystem& fileSystem) {
             cout << conflictMessages[i] << endl;
         }
 
-        throw runtime_error("Automatic merge failed; fix conflicts and then commit the result.");
-    }
+        cout << "Automatic merge failed; fix conflicts and then commit the result." << endl;
 
-    if (hasUntrackedConflict(fileSystem, mergedSnapshot)) {
-        throw runtime_error("Untracked files would be overwritten!");
-    }
+        mergeInProgress = true;
+        mergeTargetId = targetId;
+        unresolvedFiles = conflictNames;
 
-    restoreSnapshot(fileSystem, mergedSnapshot);
+        return;
+    }
 
     string mergeMessage = "Merge branch '" + branchName + "' into " + currentBranchName;
 
@@ -1151,7 +1279,7 @@ void Repository::merge(string branchName, FileSystem& fileSystem) {
         currentTimeString(),
         currentId,
         targetId,
-        mergedSnapshot
+        newStaging
     );
 
     commits.push_back(mergeCommit);
