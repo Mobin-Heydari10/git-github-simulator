@@ -29,6 +29,10 @@ private:
 
     bool detachedHead;
 
+    bool mergeInProgress;
+    int mergeTargetId;
+    vector<string> unresolvedFiles;
+
     vector<StagedFile> getCommitSnapshot(int commitId);
     bool hasStagedChanges();
     bool hasModifiedChanges(FileSystem& fileSystem);
@@ -44,6 +48,7 @@ private:
     string makeRepoPath(FileSystem& fileSystem, string name);
     vector<string> getWorkspaceFiles(FileSystem& fileSystem);
     void stageFile(string repoPath, vector<string> content);
+    void markResolved(string repoPath);
 
 public:
     Repository();
